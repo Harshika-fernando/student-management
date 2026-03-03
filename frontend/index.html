@@ -26,6 +26,12 @@
     color: var(--text);
     min-height: 100vh;
   }
+  body::-webkit-scrollbar {
+    display: none;
+  }
+  body {
+    scrollbar-width: none;
+  }
   body::before {
     content:'';
     position:fixed;
@@ -247,7 +253,10 @@
     font-size:0.7rem; font-weight:600; color:var(--text-dim);
     text-transform:uppercase; letter-spacing:0.8px;
     background:var(--surface2); border-bottom:1px solid var(--border);
+    cursor:pointer; user-select:none; transition:color 0.2s;
+    position:sticky; top:0; z-index:10;
   }
+  thead th:hover { color:var(--accent); }
   tbody tr { border-bottom:1px solid rgba(42,42,61,0.5); transition:background 0.15s; }
   tbody tr:hover { background:rgba(108,99,255,0.04); }
   tbody tr:last-child { border-bottom:none; }
@@ -342,7 +351,26 @@
   /* ── RESPONSIVE ── */
   @media(max-width:1024px){ .main-grid{grid-template-columns:1fr} .stats{grid-template-columns:repeat(2,1fr)} .form-card{position:static} }
   @media(max-width:600px) { .layout{padding:1rem} .stats{grid-template-columns:1fr 1fr} }
-  ::-webkit-scrollbar{width:6px} ::-webkit-scrollbar-track{background:var(--bg)} ::-webkit-scrollbar-thumb{background:var(--border);border-radius:3px} ::-webkit-scrollbar-thumb:hover{background:var(--accent)}
+
+  /* ── TABLE SCROLLBAR ONLY ── */
+  .table-wrapper {
+    overflow-y:auto;
+    max-height:350px;
+  }
+  .table-wrapper::-webkit-scrollbar {
+    width:10px;
+  }
+  .table-wrapper::-webkit-scrollbar-track {
+    background:var(--surface2);
+    border-radius:5px;
+  }
+  .table-wrapper::-webkit-scrollbar-thumb {
+    background:linear-gradient(135deg, var(--accent), var(--accent2));
+    border-radius:5px;
+  }
+  .table-wrapper::-webkit-scrollbar-thumb:hover {
+    background:linear-gradient(135deg, #7c73ff, #ff7591);
+  }
 </style>
 </head>
 <body>
@@ -507,27 +535,39 @@
               <option value="ENG">ENG</option>
               <option value="MATH">MATH</option>
             </select>
+            <select class="filter-sel" id="fy" onchange="loadStudents()">
+              <option value="">All Years</option>
+              <option value="1">Year 1</option>
+              <option value="2">Year 2</option>
+              <option value="3">Year 3</option>
+              <option value="4">Year 4</option>
+            </select>
             <select class="filter-sel" id="fs" onchange="loadStudents()">
               <option value="">All Status</option>
               <option value="Active">Active</option>
               <option value="Inactive">Inactive</option>
             </select>
+            <input type="file" id="csv-file" accept=".csv" style="display:none"/>
+            <button class="filter-sel" onclick="document.getElementById('csv-file').click()" style="border:1px solid var(--border);background:var(--surface2);color:var(--text-dim);cursor:pointer">📥 Import CSV</button>
           </div>
         </div>
         <div style="overflow-x:auto">
-          <table>
-            <thead>
+          <div class="table-wrapper">
+            <table>
+              <thead>
               <tr>
-                <th>Student</th>
-                <th>Email</th>
-                <th>Course</th>
-                <th>Year</th>
-                <th>Status</th>
+                <th onclick="handleSort('studentId')">Student ID <span id="sort-studentId"></span></th>
+                <th onclick="handleSort('name')">Student <span id="sort-name"></span></th>
+                <th onclick="handleSort('email')">Email <span id="sort-email"></span></th>
+                <th onclick="handleSort('course')">Course <span id="sort-course"></span></th>
+                <th onclick="handleSort('year')">Year <span id="sort-year"></span></th>
+                <th onclick="handleSort('status')">Status <span id="sort-status"></span></th>
                 <th>Actions</th>
               </tr>
-            </thead>
-            <tbody id="tbody"></tbody>
-          </table>
+              </thead>
+              <tbody id="tbody"></tbody>
+            </table>
+          </div>
           <div id="empty-state" class="empty-state" style="display:none">
             <div class="emoji">📭</div>
             <p>No students found.</p>
@@ -568,6 +608,12 @@ let adminUser = JSON.parse(localStorage.getItem('sms_admin') || 'null');
 let deleteId  = null;
 let students  = [];
 let page      = 1;
+let sortBy    = 'name';
+let sortOrder = 'ASC';
+let isChangingPage = false;
+let lastScrollTop = 0;
+let scrollCooldown = false;
+let lastPageChangeTime = 0;
 const PER     = 8;
 const COLORS  = [
   ['#6c63ff','#3d3580'],['#ff6584','#c73b5a'],
@@ -586,8 +632,51 @@ function showApp() {
   document.getElementById('login-page').style.display = 'none';
   document.getElementById('app-page').style.display   = 'block';
   document.getElementById('admin-name').textContent   = adminUser?.username || 'Admin';
+  updateSortIndicators();
   loadStudents();
   loadStats();
+  setupTableScroll();
+}
+
+// ── AUTO PAGINATION ON SCROLL ──
+function setupTableScroll() {
+  const wrapper = document.querySelector('.table-wrapper');
+  if (!wrapper) return;
+
+  wrapper.addEventListener('scroll', () => {
+    // Skip if already changing pages or in cooldown
+    if (isChangingPage || scrollCooldown) return;
+
+    // Enforce minimum time between page changes (600ms)
+    const now = Date.now();
+    if (now - lastPageChangeTime < 600) return;
+
+    const scrollTop = wrapper.scrollTop;
+    const clientHeight = wrapper.clientHeight;
+    const scrollHeight = wrapper.scrollHeight;
+    const maxScroll = scrollHeight - clientHeight;
+
+    // Scroll down: When near bottom, go to next page
+    if (scrollTop > lastScrollTop && scrollTop > maxScroll * 0.85) {
+      const total = students.length;
+      const pages = Math.ceil(total / PER);
+      if (page < pages) {
+        scrollCooldown = true;
+        lastPageChangeTime = now;
+        goPageNext(page + 1);
+      }
+    }
+    // Scroll up: When near top, go to previous page
+    else if (scrollTop < lastScrollTop && scrollTop < maxScroll * 0.15) {
+      if (page > 1) {
+        scrollCooldown = true;
+        lastPageChangeTime = now;
+        goPagePrev(page - 1);
+      }
+    }
+
+    lastScrollTop = scrollTop;
+  });
 }
 
 // ── LOGIN ──
@@ -640,6 +729,7 @@ function doLogout() {
 async function loadStudents() {
   const search = document.getElementById('search').value;
   const course = document.getElementById('fc').value;
+  const year = document.getElementById('fy').value;
   const status = document.getElementById('fs').value;
 
   document.getElementById('loading-state').style.display = 'block';
@@ -650,7 +740,10 @@ async function loadStudents() {
     const p = new URLSearchParams();
     if (search) p.append('search', search);
     if (course) p.append('course', course);
+    if (year) p.append('year', year);
     if (status) p.append('status', status);
+    p.append('sortBy', sortBy);
+    p.append('sortOrder', sortOrder);
 
     const res  = await fetch(`${API}/students?${p}`, {
       headers: { Authorization: `Bearer ${token}` }
@@ -658,6 +751,10 @@ async function loadStudents() {
     if (res.status === 401) { doLogout(); return; }
     students = await res.json();
     page = 1;
+    lastScrollTop = 0;
+    scrollCooldown = false;
+    isChangingPage = false;
+    lastPageChangeTime = 0;
     renderTable();
   } catch {
     showToast('❌ Failed to load students.', 'error');
@@ -678,6 +775,32 @@ async function loadStats() {
     document.getElementById('s-inactive').textContent = data.inactive ?? '—';
     document.getElementById('s-courses').textContent  = data.courses  ?? '—';
   } catch {}
+}
+
+// ── HANDLE SORT ──
+function handleSort(field) {
+  if (sortBy === field) {
+    sortOrder = sortOrder === 'ASC' ? 'DESC' : 'ASC';
+  } else {
+    sortBy = field;
+    sortOrder = 'ASC';
+  }
+  updateSortIndicators();
+  loadStudents();
+}
+
+// ── UPDATE SORT INDICATORS ──
+function updateSortIndicators() {
+  ['studentId', 'name', 'email', 'course', 'year', 'status'].forEach(field => {
+    const indicator = document.getElementById(`sort-${field}`);
+    if (sortBy === field) {
+      indicator.textContent = sortOrder === 'ASC' ? ' ↑' : ' ↓';
+      indicator.style.color = 'var(--accent)';
+    } else {
+      indicator.textContent = '';
+      indicator.style.color = 'var(--text-dim)';
+    }
+  });
 }
 
 // ── RENDER TABLE ──
@@ -701,10 +824,11 @@ function renderTable() {
       const init    = s.name.split(' ').map(n=>n[0]).join('').slice(0,2).toUpperCase();
       return `
         <tr>
+          <td style="font-weight:500;color:var(--accent)">${s.studentId}</td>
           <td>
             <div class="student-info">
               <div class="avatar" style="background:linear-gradient(135deg,${c1},${c2})">${init}</div>
-              <div><div class="sname">${s.name}</div><div class="sid">${s.studentId}</div></div>
+              <div><div class="sname">${s.name}</div></div>
             </div>
           </td>
           <td style="color:var(--text-dim);font-size:0.82rem">${s.email}</td>
@@ -734,7 +858,52 @@ function renderPagination(total) {
   ).join('');
 }
 
-function goPage(n) { page=n; renderTable(); }
+function goPage(n) {
+  page = n;
+  renderTable();
+  lastScrollTop = 0;
+  scrollCooldown = false;
+  isChangingPage = false;
+  lastPageChangeTime = Date.now();
+
+  const wrapper = document.querySelector('.table-wrapper');
+  if (wrapper) {
+    wrapper.scrollTop = 0;
+  }
+}
+
+function goPageNext(n) {
+  page = n;
+  renderTable();
+
+  // Scroll table to top for next page navigation
+  const wrapper = document.querySelector('.table-wrapper');
+  if (wrapper) {
+    setTimeout(() => {
+      wrapper.scrollTop = 0;
+      lastScrollTop = 0;
+      isChangingPage = false;
+      scrollCooldown = false;
+    }, 100);
+  }
+}
+
+function goPagePrev(n) {
+  page = n;
+  renderTable();
+
+  // Scroll table to bottom for previous page navigation
+  const wrapper = document.querySelector('.table-wrapper');
+  if (wrapper) {
+    setTimeout(() => {
+      const maxScroll = wrapper.scrollHeight - wrapper.clientHeight;
+      wrapper.scrollTop = maxScroll;
+      lastScrollTop = maxScroll;
+      isChangingPage = false;
+      scrollCooldown = false;
+    }, 100);
+  }
+}
 
 // ── FORM SUBMIT ──
 async function handleSubmit() {
@@ -849,6 +1018,41 @@ async function confirmDelete() {
 
 document.getElementById('del-modal').addEventListener('click', function(e) {
   if (e.target === this) closeModal();
+});
+
+// ── CSV IMPORT ──
+document.getElementById('csv-file').addEventListener('change', async function(e) {
+  const file = e.target.files[0];
+  if (!file) return;
+
+  if (file.type !== 'text/csv' && !file.name.endsWith('.csv')) {
+    showToast('❌ Please select a valid CSV file.', 'error');
+    return;
+  }
+
+  const formData = new FormData();
+  formData.append('file', file);
+
+  try {
+    const res = await fetch(`${API}/students/import/csv`, {
+      method: 'POST',
+      headers: { 'Authorization': `Bearer ${token}` },
+      body: formData
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Import failed.');
+
+    showToast(`✅ ${data.message}`, 'success');
+    if (data.errors && data.errors.length > 0) {
+      console.log('Import warnings:', data.errors);
+    }
+    loadStudents();
+    loadStats();
+  } catch (err) {
+    showToast(`❌ ${err.message}`, 'error');
+  } finally {
+    document.getElementById('csv-file').value = '';
+  }
 });
 
 // ── TOAST ──

@@ -1,12 +1,18 @@
-const router  = require('express').Router();
-const { Op }  = require('sequelize');
-const Student = require('../models/Student');
-const auth    = require('../middleware/auth');
+const router      = require('express').Router();
+const { Op }      = require('sequelize');
+const Student     = require('../models/Student');
+const auth        = require('../middleware/auth');
+const multer      = require('multer');
+const fs          = require('fs');
+const path        = require('path');
+const csv         = require('csv-parser');
+
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024 } });
 
 // GET all students
 router.get('/', auth, async (req, res) => {
   try {
-    const { search, course, status } = req.query;
+    const { search, course, status, year, sortBy, sortOrder } = req.query;
     const where = {};
 
     if (search) {
@@ -18,10 +24,16 @@ router.get('/', auth, async (req, res) => {
     }
     if (course) where.course = course;
     if (status) where.status = status;
+    if (year) where.year = year;
+
+    // Validate and set sort options
+    const validSortFields = ['name', 'studentId', 'email', 'course', 'year', 'status', 'age', 'createdAt'];
+    const field = validSortFields.includes(sortBy) ? sortBy : 'createdAt';
+    const order = sortOrder === 'ASC' ? 'ASC' : 'DESC';
 
     const students = await Student.findAll({
       where,
-      order: [['createdAt', 'DESC']],
+      order: [[field, order]],
     });
     res.json(students);
   } catch {
@@ -116,6 +128,73 @@ router.delete('/:id', auth, async (req, res) => {
     res.json({ message: 'Student deleted successfully!' });
   } catch {
     res.status(500).json({ error: 'Server error.' });
+  }
+});
+
+// POST import CSV
+router.post('/import/csv', auth, upload.single('file'), async (req, res) => {
+  try {
+    if (!req.file) return res.status(400).json({ error: 'No file uploaded.' });
+
+    const results = [];
+    const errors = [];
+    let added = 0, skipped = 0;
+
+    const { Readable } = require('stream');
+    const readable = Readable.from([req.file.buffer]);
+
+    readable
+      .pipe(csv())
+      .on('data', (row) => {
+        results.push(row);
+      })
+      .on('end', async () => {
+        try {
+          for (const row of results) {
+            const { studentId, name, age, email, course, year, status, phone, address } = row;
+
+            if (!studentId || !name || !email || !course || !year) {
+              errors.push(`Row skipped: Missing required fields (studentId, name, email, course, year).`);
+              skipped++;
+              continue;
+            }
+
+            const dupId = await Student.findOne({ where: { studentId } });
+            if (dupId) {
+              errors.push(`${studentId} already exists.`);
+              skipped++;
+              continue;
+            }
+
+            const dupEmail = await Student.findOne({ where: { email } });
+            if (dupEmail) {
+              errors.push(`Email ${email} already registered.`);
+              skipped++;
+              continue;
+            }
+
+            await Student.create({
+              studentId, name, age: age || null, email, course,
+              year, status: status || 'Active', phone, address
+            });
+            added++;
+          }
+
+          res.json({
+            message: `Import completed: ${added} added, ${skipped} skipped.`,
+            added,
+            skipped,
+            errors: errors.length > 0 ? errors : null
+          });
+        } catch (err) {
+          res.status(500).json({ error: 'Error processing CSV: ' + err.message });
+        }
+      })
+      .on('error', (err) => {
+        res.status(400).json({ error: 'Invalid CSV format: ' + err.message });
+      });
+  } catch (err) {
+    res.status(500).json({ error: 'Server error: ' + err.message });
   }
 });
 
